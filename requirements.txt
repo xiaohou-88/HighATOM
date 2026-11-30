@@ -1,0 +1,26 @@
+
+# Deep learning
+torch==2.5.1
+torch-geometric==2.6.1
+
+# Molecular representation
+rdkit==2024.9.2
+
+# Scientific computing and data processing
+numpy==2.1.2
+pandas==2.2.3
+scipy==1.15.3
+scikit-learn==1.7.2
+
+# Baseline models
+xgboost==3.2.0
+
+# Visualization
+matplotlib==3.9.2
+seaborn==0.13.2
+umap-learn==0.5.9.post2
+
+# Training utilities
+tqdm==4.66.6
+tensorboard==2.18.0
+tensorboardX==2.6.2.2
