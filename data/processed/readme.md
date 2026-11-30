@@ -1,7 +1,7 @@
 
 # HighATOM Data and Model Checkpoints
 
-The curated datasets, data preparation materials, trained model checkpoints, and prediction results used in the HighATOM study are available for download.
+The datasets, data preparation materials, trained model checkpoints, and prediction results used in the HighATOM study are available for download.
 
 ## Download
 
@@ -39,4 +39,3 @@ The experimental results are organized according to five-fold cross-validation.
 - `predictions.csv`: Prediction results.
 - `dataset_summary.csv`: Dataset summary.
 
-Please refer to the associated manuscript for detailed data preparation procedures, model architecture, and experimental settings.
