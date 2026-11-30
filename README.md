@@ -54,10 +54,6 @@ The curated datasets used in this study comprise three molecular classes:
 | Small molecules | 6,036 | TDC and OCHEM |
 | **Total** | **17,576** | — |
 
-Experimental permeability values were standardized to a common logarithmic scale and clipped to the range of [-8, -4].
-
-For classification-based evaluation, molecules with log permeability values greater than or equal to -6 are considered highly permeable, while those below -6 are considered poorly permeable.
-
 The datasets used in this study are provided in this repository.
 
 ---
