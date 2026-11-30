@@ -109,35 +109,19 @@ def generate_3d_conformers(
 ) -> tuple[Chem.Mol, list[int], np.ndarray]:
     mol_h = Chem.AddHs(mol)
     params = AllChem.ETKDGv3()
-    params.randomSeed = int(config.random_seed)
-    params.pruneRmsThresh = float(config.prune_rms_thresh)
-    params.enforceChirality = bool(config.use_chirality)
-    params.numThreads = int(config.num_threads)
 
-    num_confs = max(1, min(int(config.num_conformers), int(config.max_conformers)))
-    conf_ids = list(AllChem.EmbedMultipleConfs(mol_h, numConfs=num_confs, params=params))
-    original_atom_indices = np.arange(mol.GetNumAtoms(), dtype=np.int64)
     return mol_h, conf_ids, original_atom_indices
 
 
 def _mmff_energy(mol_h: Chem.Mol, conf_id: int, config: ConformerConfig) -> float:
     properties = AllChem.MMFFGetMoleculeProperties(mol_h, mmffVariant="MMFF94")
-    if properties is None:
-        raise ValueError("MMFF parameters are unavailable.")
-    forcefield = AllChem.MMFFGetMoleculeForceField(mol_h, properties, confId=int(conf_id))
-    if forcefield is None:
-        raise ValueError("MMFF force field is unavailable.")
-    forcefield.Initialize()
-    forcefield.Minimize(maxIts=int(config.max_optimization_iters))
+    
     return float(forcefield.CalcEnergy())
 
 
 def _uff_energy(mol_h: Chem.Mol, conf_id: int, config: ConformerConfig) -> float:
     forcefield = AllChem.UFFGetMoleculeForceField(mol_h, confId=int(conf_id))
-    if forcefield is None:
-        raise ValueError("UFF force field is unavailable.")
-    forcefield.Initialize()
-    forcefield.Minimize(maxIts=int(config.max_optimization_iters))
+   
     return float(forcefield.CalcEnergy())
 
 
@@ -149,12 +133,7 @@ def optimize_conformers(
         raise ValueError(f"Unsupported conformer forcefield: {config.optimize_forcefield}")
 
     if forcefield_name == "MMFF":
-        mmff_energies = _optimize_with_forcefield(mol_h, conf_ids, config, "MMFF")
-        if np.isfinite(mmff_energies).any():
-            return mmff_energies, "MMFF", False
-        uff_energies = _optimize_with_forcefield(mol_h, conf_ids, config, "UFF")
-        if np.isfinite(uff_energies).any():
-            return uff_energies, "UFF", True
+        
         return uff_energies, "none", True
 
     uff_energies = _optimize_with_forcefield(mol_h, conf_ids, config, "UFF")
@@ -170,16 +149,7 @@ def _optimize_with_forcefield(
 ) -> np.ndarray:
     energies: list[float] = []
     for conf_id in conf_ids:
-        try:
-            if forcefield_name == "MMFF":
-                energy = _mmff_energy(mol_h, conf_id, config)
-            elif forcefield_name == "UFF":
-                energy = _uff_energy(mol_h, conf_id, config)
-            else:
-                raise ValueError(f"Unsupported conformer forcefield: {forcefield_name}")
-        except Exception:
-            energy = float("inf")
-        energies.append(energy)
+        
     return np.asarray(energies, dtype=np.float32)
 
 
@@ -189,19 +159,7 @@ def select_low_energy_conformers(
     if not conf_ids:
         return []
     finite_mask = np.isfinite(energies)
-    if not finite_mask.any():
-        return list(conf_ids[: max(1, config.num_lowest_energy_conformers)])
-
-    finite_positions = np.flatnonzero(finite_mask)
-    finite_energies = energies[finite_positions]
-    order = finite_positions[np.argsort(finite_energies)]
-    if config.energy_window > 0:
-        min_energy = float(energies[order[0]])
-        order = np.asarray(
-            [idx for idx in order if float(energies[idx]) <= min_energy + config.energy_window],
-            dtype=np.int64,
-        )
-    keep = order[: max(1, int(config.num_lowest_energy_conformers))]
+    
     return [int(conf_ids[position]) for position in keep]
 
 
@@ -211,32 +169,7 @@ def compute_conformer_aggregation_weights(
     forcefield_used: str = "MMFF",
 ) -> tuple[np.ndarray, str, bool]:
     n_conformers = int(energies.shape[0])
-    if n_conformers == 0:
-        return np.zeros(0, dtype=np.float32), "uniform", False
-
-    uniform = np.full(n_conformers, 1.0 / n_conformers, dtype=np.float32)
-    mode = config.aggregation_mode.lower()
-    if mode == "uniform":
-        return uniform, "uniform", False
-    if mode != "boltzmann":
-        raise ValueError(f"Unsupported conformer aggregation: {config.aggregation_mode}")
-
-    if forcefield_used == "none" or not np.isfinite(energies).all():
-        return uniform, "uniform", True
-    temperature = float(config.temperature_kelvin)
-    gas_constant = float(config.gas_constant_kcal)
-    if temperature <= 0.0 or gas_constant <= 0.0:
-        return uniform, "uniform", True
-
-    relative_energies = energies.astype(np.float64) - float(np.min(energies))
-    beta = 1.0 / (gas_constant * temperature)
-    log_weights = -beta * relative_energies
-    log_weights = log_weights - float(np.max(log_weights))
-    weights = np.exp(log_weights)
-    weight_sum = float(np.clip(weights.sum(), 1e-12, None))
-    weights = weights / weight_sum
-    if not np.isfinite(weights).all() or float(weights.sum()) <= 0.0:
-        return uniform, "uniform", True
+    
     return weights.astype(np.float32), "boltzmann", False
 
 
@@ -245,39 +178,24 @@ def _weighted_mean(values: np.ndarray, weights: np.ndarray, axis: int = 0) -> np
 
 
 def _weighted_std(values: np.ndarray, weights: np.ndarray, mean: np.ndarray, axis: int = 0) -> np.ndarray:
-    weights_view = _reshape_weights(weights, values, axis)
-    variance = np.sum(np.square(values - np.expand_dims(mean, axis=axis)) * weights_view, axis=axis)
+    
     return np.sqrt(np.maximum(variance, 0.0))
 
 
 def _reshape_weights(weights: np.ndarray, values: np.ndarray, axis: int) -> np.ndarray:
-    shape = [1] * values.ndim
-    shape[axis] = int(weights.shape[0])
+    
     return weights.reshape(shape)
 
 
 def _boltzmann_entropy(weights: np.ndarray) -> float:
-    if weights.size == 0:
-        return 0.0
+    
     return float(-np.sum(weights * np.log(weights + 1e-12)))
 
 
 def compute_conformer_distance_matrices(
-    mol_h: Chem.Mol, heavy_atom_indices: list[int] | np.ndarray, conf_ids: list[int]
-) -> np.ndarray:
-    atom_indices = np.asarray(heavy_atom_indices, dtype=np.int64)
-    if not conf_ids or atom_indices.size == 0:
-        return np.zeros((0, atom_indices.size, atom_indices.size), dtype=np.float32)
+    
 
-    matrices = []
-    for conf_id in conf_ids:
-        conformer = mol_h.GetConformer(int(conf_id))
-        positions = np.asarray(
-            [list(conformer.GetAtomPosition(int(atom_idx))) for atom_idx in atom_indices],
-            dtype=np.float32,
-        )
-        deltas = positions[:, None, :] - positions[None, :, :]
-        matrices.append(np.linalg.norm(deltas, axis=-1).astype(np.float32))
+    
     return np.stack(matrices, axis=0)
 
 
@@ -300,65 +218,7 @@ def compute_intramolecular_hbond_features(
         "hbond_geometry_mode_used": "none",
         "hbond_geometry_fallback": False,
     }
-    if distance_matrices.size == 0 or not donors or not acceptors:
-        return hbond, empty_summary
-
-    donor_acceptor = np.zeros((n_atoms, n_atoms), dtype=bool)
-    for donor in donors:
-        for acceptor in acceptors:
-            if donor != acceptor and donor < n_atoms and acceptor < n_atoms:
-                donor_acceptor[donor, acceptor] = True
-                donor_acceptor[acceptor, donor] = True
-
-    if not donor_acceptor.any():
-        return hbond, empty_summary
-
-    weights = _normalise_weights(weights, distance_matrices.shape[0])
-    possible = donor_acceptor.astype(np.float32)
-    masked_for_min = np.where(donor_acceptor[None, :, :], distance_matrices, np.inf)
-    distance_min = np.nan_to_num(np.min(masked_for_min, axis=0), nan=0.0, posinf=0.0)
-    distance_mean = _weighted_mean(distance_matrices, weights, axis=0) * possible
-    distance_events = ((distance_matrices < 3.5) & donor_acceptor[None, :, :]).astype(np.float32)
-    distance_occupancy = _weighted_mean(distance_events, weights, axis=0) * possible
-    distance_score = _weighted_mean(
-        np.clip((3.5 - distance_matrices) / 1.5, 0.0, 1.0) * possible[None, :, :],
-        weights,
-        axis=0,
-    )
-
-    event_matrices = distance_events
-    occupancy = distance_occupancy
-    geometry_score = distance_score
-    hbond_geometry_mode_used = "distance"
-    hbond_geometry_fallback = False
-    mode = geometry_mode.lower()
-    if mode == "distance_angle":
-        angle_events, angle_score, angle_fallback = _compute_distance_angle_hbond_matrices(
-            distance_matrices=distance_matrices,
-            mol_h=mol_h,
-            n_atoms=n_atoms,
-            donors=donors,
-            acceptors=acceptors,
-            conf_ids=conf_ids,
-        )
-        if angle_fallback:
-            hbond_geometry_fallback = True
-        else:
-            event_matrices = angle_events
-            occupancy = _weighted_mean(angle_events, weights, axis=0) * possible
-            geometry_score = _weighted_mean(angle_score, weights, axis=0) * possible
-            hbond_geometry_mode_used = "distance_angle"
-    elif mode != "distance":
-        raise ValueError(f"Unsupported H-bond geometry mode: {geometry_mode}")
-
-    hbond[..., 0] = possible
-    hbond[..., 1] = np.clip(distance_min, 0.0, 10.0) / 10.0 * possible
-    hbond[..., 2] = np.clip(distance_mean, 0.0, 10.0) / 10.0 * possible
-    hbond[..., 3] = occupancy * possible
-    hbond[..., 4] = geometry_score * possible
-
-    counts_per_conf = np.sum(event_matrices * possible[None, :, :], axis=(1, 2)) / 2.0
-    unique_possible_pairs = max(float(donor_acceptor.sum() / 2.0), 1.0)
+    
     return hbond, {
         "hbond_count_mean": float(np.sum(counts_per_conf * weights)),
         "hbond_count_max": float(np.max(counts_per_conf)),
@@ -372,12 +232,7 @@ def compute_intramolecular_hbond_features(
 def _normalise_weights(weights: np.ndarray | None, n_items: int) -> np.ndarray:
     if n_items <= 0:
         return np.zeros(0, dtype=np.float32)
-    if weights is None or len(weights) != n_items or not np.isfinite(weights).all():
-        return np.full(n_items, 1.0 / n_items, dtype=np.float32)
-    weights = np.asarray(weights, dtype=np.float32)
-    total = float(weights.sum())
-    if total <= 0.0:
-        return np.full(n_items, 1.0 / n_items, dtype=np.float32)
+    
     return weights / total
 
 
@@ -395,44 +250,9 @@ def _compute_distance_angle_hbond_matrices(
         return events, scores, True
 
     donor_hydrogens: dict[int, list[int]] = {}
-    for donor in donors:
-        if donor >= n_atoms or donor >= mol_h.GetNumAtoms():
-            continue
-        hydrogen_indices = [
-            neighbor.GetIdx()
-            for neighbor in mol_h.GetAtomWithIdx(int(donor)).GetNeighbors()
-            if neighbor.GetAtomicNum() == 1
-        ]
-        if hydrogen_indices:
-            donor_hydrogens[int(donor)] = hydrogen_indices
-    if not donor_hydrogens:
-        return events, scores, True
+    
 
-    for conf_index, conf_id in enumerate(conf_ids):
-        conformer = mol_h.GetConformer(int(conf_id))
-        for donor, hydrogen_indices in donor_hydrogens.items():
-            donor_position = _atom_position(conformer, donor)
-            for acceptor in acceptors:
-                if donor == acceptor or acceptor >= n_atoms:
-                    continue
-                da_distance = float(distance_matrices[conf_index, donor, acceptor])
-                if da_distance >= 3.5:
-                    continue
-                acceptor_position = _atom_position(conformer, int(acceptor))
-                best_event = 0.0
-                best_score = 0.0
-                for hydrogen in hydrogen_indices:
-                    hydrogen_position = _atom_position(conformer, hydrogen)
-                    angle = _angle_degrees(donor_position, hydrogen_position, acceptor_position)
-                    distance_score = float(np.clip((3.5 - da_distance) / 1.5, 0.0, 1.0))
-                    angle_score = float(np.clip((angle - 90.0) / 60.0, 0.0, 1.0))
-                    best_score = max(best_score, distance_score * angle_score)
-                    if angle > 120.0:
-                        best_event = 1.0
-                events[conf_index, donor, int(acceptor)] = best_event
-                events[conf_index, int(acceptor), donor] = best_event
-                scores[conf_index, donor, int(acceptor)] = best_score
-                scores[conf_index, int(acceptor), donor] = best_score
+    
     return events, scores, False
 
 
@@ -445,9 +265,7 @@ def _angle_degrees(point_a: np.ndarray, vertex: np.ndarray, point_b: np.ndarray)
     vec_a = point_a - vertex
     vec_b = point_b - vertex
     denom = float(np.linalg.norm(vec_a) * np.linalg.norm(vec_b))
-    if denom <= 1e-8:
-        return 0.0
-    cosine = float(np.clip(np.dot(vec_a, vec_b) / denom, -1.0, 1.0))
+    
     return float(np.degrees(np.arccos(cosine)))
 
 
@@ -465,72 +283,8 @@ def compute_3d_pair_features(
 ) -> tuple[np.ndarray, dict[str, float | bool | str]]:
     n_atoms = graph_distance_matrix.shape[0]
     pair_3d = np.zeros((n_atoms, n_atoms, PAIR_3D_FLOAT_DIM), dtype=np.float32)
-    if distance_matrices.size == 0:
-        return pair_3d, {
-            "hbond_count_mean": 0.0,
-            "hbond_count_max": 0.0,
-            "hbond_occupancy_sum": 0.0,
-            "fraction_pairs_hbonded": 0.0,
-            "hbond_geometry_mode_used": "none",
-            "hbond_geometry_fallback": False,
-        }
-
-    weights = _normalise_weights(weights, distance_matrices.shape[0])
-    clipped = np.clip(distance_matrices, 0.0, 20.0)
-    dist_min = clipped.min(axis=0)
-    dist_mean = _weighted_mean(clipped, weights, axis=0)
-    dist_std = _weighted_std(clipped, weights, dist_mean, axis=0)
-    dist_max = clipped.max(axis=0)
-    contact4 = _weighted_mean((distance_matrices < 4.0).astype(np.float32), weights, axis=0)
-    contact6 = _weighted_mean((distance_matrices < 6.0).astype(np.float32), weights, axis=0)
-    contact8 = _weighted_mean((distance_matrices < 8.0).astype(np.float32), weights, axis=0)
-    topology_norm = np.minimum(graph_distance_matrix, MAX_DISTANCE_BUCKET).astype(np.float32) / MAX_DISTANCE_BUCKET
-
-    pair_3d[..., 0] = dist_min / 20.0
-    pair_3d[..., 1] = dist_mean / 20.0
-    pair_3d[..., 2] = dist_std / 20.0
-    pair_3d[..., 3] = dist_max / 20.0
-    pair_3d[..., 4] = np.clip(1.0 / (dist_mean + 1e-3), 0.0, 1.0)
-    pair_3d[..., 5] = contact4
-    pair_3d[..., 6] = contact6
-    pair_3d[..., 7] = contact8
-    pair_3d[..., 8] = topology_norm
-    pair_3d[..., 9] = topology_norm - contact6
-    pair_3d[..., 10] = ((graph_distance_matrix > 5) & (dist_mean < 6.0)).astype(np.float32)
-
-    hbond_features, hbond_summary = compute_intramolecular_hbond_features(
-        distance_matrices=distance_matrices,
-        donors=donors,
-        acceptors=acceptors,
-        weights=weights,
-        mol_h=mol_h,
-        conf_ids=conf_ids,
-        geometry_mode=hbond_geometry_mode,
-    )
-    pair_3d[..., 11:16] = hbond_features
-
-    amide_mask = np.zeros(n_atoms, dtype=np.float32)
-    if amide_atoms:
-        valid_amides = [idx for idx in amide_atoms if idx < n_atoms]
-        amide_mask[valid_amides] = 1.0
-    hydrophobic = hydrophobic_atom_mask(mol, donors, acceptors)
-    polar = polar_atom_mask(mol, donors, acceptors)
-    amide_pair = amide_mask[:, None] * amide_mask[None, :]
-    amide_hydrophobic = np.maximum(
-        amide_mask[:, None] * hydrophobic[None, :],
-        hydrophobic[:, None] * amide_mask[None, :],
-    )
-    amide_polar = np.maximum(
-        amide_mask[:, None] * polar[None, :],
-        polar[:, None] * amide_mask[None, :],
-    )
-    close5 = _weighted_mean((distance_matrices < 5.0).astype(np.float32), weights, axis=0)
-    pair_3d[..., 16] = close5 * amide_pair
-    pair_3d[..., 17] = close5 * amide_hydrophobic
-    pair_3d[..., 18] = close5 * amide_polar
-
-    for feature_idx in range(PAIR_3D_FLOAT_DIM):
-        np.fill_diagonal(pair_3d[..., feature_idx], 0.0)
+   
+    
     return np.nan_to_num(pair_3d, nan=0.0, posinf=0.0, neginf=0.0), hbond_summary
 
 
@@ -560,69 +314,7 @@ def compute_contact_based_exposure_features(
     weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     n_atoms = mol.GetNumAtoms()
-    if n_atoms == 0:
-        return np.zeros(15, dtype=np.float32), np.zeros(0, dtype=np.float32)
-
-    radii = np.asarray([_vdw_radius(atom.GetAtomicNum()) for atom in mol.GetAtoms()], dtype=np.float32)
-    surface = 4.0 * math.pi * np.square(radii)
-    if distance_matrices.size:
-        weights = _normalise_weights(weights, distance_matrices.shape[0])
-        contacts = (distance_matrices < 4.5).sum(axis=-1) - 1.0
-        exposure = 1.0 / (1.0 + np.maximum(contacts, 0.0) / 4.0)
-        atom_sasa = exposure * surface[None, :]
-        mean_atom_sasa = _weighted_mean(atom_sasa, weights, axis=0)
-    else:
-        mean_atom_sasa = surface
-
-    donor_mask = np.zeros(n_atoms, dtype=bool)
-    acceptor_mask = np.zeros(n_atoms, dtype=bool)
-    amide_mask = np.zeros(n_atoms, dtype=bool)
-    macrocycle_mask = np.zeros(n_atoms, dtype=bool)
-    for idx in donors:
-        if idx < n_atoms:
-            donor_mask[idx] = True
-    for idx in acceptors:
-        if idx < n_atoms:
-            acceptor_mask[idx] = True
-    for idx in amide_atoms:
-        if idx < n_atoms:
-            amide_mask[idx] = True
-    for idx in macrocycle_atoms:
-        if idx < n_atoms:
-            macrocycle_mask[idx] = True
-
-    polar_mask = donor_mask | acceptor_mask | np.asarray(
-        [atom.GetAtomicNum() in {7, 8, 15, 16} for atom in mol.GetAtoms()],
-        dtype=bool,
-    )
-    total_sasa = float(mean_atom_sasa.sum())
-    polar_sasa = float(mean_atom_sasa[polar_mask].sum())
-    nonpolar_sasa = max(total_sasa - polar_sasa, 0.0)
-    theoretical_polar = float(surface[polar_mask].sum())
-    polar_burial_ratio = 1.0 - polar_sasa / max(theoretical_polar, 1e-6)
-    macrocycle_sasa = float(mean_atom_sasa[macrocycle_mask].sum())
-    macrocycle_polar_sasa = float(mean_atom_sasa[macrocycle_mask & polar_mask].sum())
-
-    features = np.asarray(
-        [
-            total_sasa / 5000.0,
-            polar_sasa / 2500.0,
-            nonpolar_sasa / 2500.0,
-            polar_sasa / max(total_sasa, 1e-6),
-            float(mean_atom_sasa[donor_mask].sum()) / max(total_sasa, 1e-6),
-            float(mean_atom_sasa[acceptor_mask].sum()) / max(total_sasa, 1e-6),
-            float(mean_atom_sasa[amide_mask].sum()) / max(total_sasa, 1e-6),
-            polar_burial_ratio,
-            macrocycle_sasa / max(total_sasa, 1e-6),
-            macrocycle_polar_sasa / max(macrocycle_sasa, 1e-6),
-            float(amide_mask.mean()),
-            float((donor_mask | acceptor_mask).mean()),
-            float(polar_mask.mean()),
-            float(np.mean(mean_atom_sasa[amide_mask] > 0.0)) if amide_mask.any() else 0.0,
-            float(np.mean(mean_atom_sasa[polar_mask] > 0.0)) if polar_mask.any() else 0.0,
-        ],
-        dtype=np.float32,
-    )
+   
     return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), mean_atom_sasa.astype(np.float32)
 
 
@@ -1059,55 +751,7 @@ def load_conformer_features_from_cache(
     try:
         with np.load(cache_path, allow_pickle=False) as data:
             return ConformerFeatures(
-                conformer_success=bool(data["conformer_success"].item()),
-                n_conformers=int(data["n_conformers"].item()),
-                conformer_energies=data["conformer_energies"].astype(np.float32),
-                conformer_weights=(
-                    data["conformer_weights"].astype(np.float32)
-                    if "conformer_weights" in data
-                    else np.zeros(0, dtype=np.float32)
-                ),
-                aggregation_mode_used=(
-                    str(data["aggregation_mode_used"].item())
-                    if "aggregation_mode_used" in data
-                    else "uniform"
-                ),
-                aggregation_fallback=(
-                    bool(data["aggregation_fallback"].item())
-                    if "aggregation_fallback" in data
-                    else False
-                ),
-                forcefield_used=(
-                    str(data["forcefield_used"].item()) if "forcefield_used" in data else "none"
-                ),
-                forcefield_fallback=(
-                    bool(data["forcefield_fallback"].item())
-                    if "forcefield_fallback" in data
-                    else False
-                ),
-                exposure_method_used=(
-                    str(data["exposure_method_used"].item())
-                    if "exposure_method_used" in data
-                    else "contact_proxy"
-                ),
-                exposure_method_fallback=(
-                    bool(data["exposure_method_fallback"].item())
-                    if "exposure_method_fallback" in data
-                    else False
-                ),
-                hbond_geometry_mode_used=(
-                    str(data["hbond_geometry_mode_used"].item())
-                    if "hbond_geometry_mode_used" in data
-                    else "distance"
-                ),
-                hbond_geometry_fallback=(
-                    bool(data["hbond_geometry_fallback"].item())
-                    if "hbond_geometry_fallback" in data
-                    else False
-                ),
-                pair_3d_float=data["pair_3d_float"].astype(np.float32),
-                mol_3d_float=data["mol_3d_float"].astype(np.float32),
-                atom_3d_float=data["atom_3d_float"].astype(np.float32),
+               
             )
     except Exception as exc:
         warnings.warn(f"Failed to load conformer cache {cache_path}: {exc}", RuntimeWarning)
