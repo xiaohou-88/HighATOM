@@ -185,50 +185,7 @@ def collate_permeability_batch(batch: list[dict[str, object]]) -> dict[str, obje
     exposure_method_fallback = torch.zeros(batch_size, dtype=torch.bool)
     hbond_geometry_fallback = torch.zeros(batch_size, dtype=torch.bool)
 
-    for batch_idx, item in enumerate(batch):
-        features: MolFeatures = item["features"]  # type: ignore[assignment]
-        n_atoms = features.n_atoms
-        atom_categorical[batch_idx, :n_atoms] = torch.from_numpy(
-            features.atom_categorical
-        )
-        atom_float[batch_idx, :n_atoms] = torch.from_numpy(features.atom_float)
-        pair_distance[batch_idx, :n_atoms, :n_atoms] = torch.from_numpy(
-            features.pair_distance
-        )
-        pair_bond_type[batch_idx, :n_atoms, :n_atoms] = torch.from_numpy(
-            features.pair_bond_type
-        )
-        pair_float[batch_idx, :n_atoms, :n_atoms] = torch.from_numpy(
-            features.pair_float
-        )
-        if features.pair_3d_float is not None:
-            pair_3d_float[batch_idx, :n_atoms, :n_atoms] = torch.from_numpy(
-                features.pair_3d_float.astype(np.float32)
-            )
-        if features.mol_3d_float is not None:
-            mol_3d_float[batch_idx] = torch.from_numpy(
-                features.mol_3d_float.astype(np.float32)
-            )
-        if features.atom_3d_float is not None:
-            atom_3d_float[batch_idx, :n_atoms] = torch.from_numpy(
-                features.atom_3d_float.astype(np.float32)
-            )
-        atom_mask[batch_idx, :n_atoms] = True
-        molecule_class[batch_idx] = int(item["molecule_class"])
-        assay_type[batch_idx] = int(item["assay_type"])
-        target[batch_idx] = float(item["target"])
-        sample_index[batch_idx] = int(item["sample_index"])
-        conformer_success[batch_idx] = bool(features.conformer_success)
-        n_conformers[batch_idx] = int(features.n_conformers)
-        smiles.append(str(item["smiles"]))
-        forcefield_used.append(features.forcefield_used)
-        forcefield_fallback[batch_idx] = bool(features.forcefield_fallback)
-        aggregation_mode_used.append(features.aggregation_mode_used)
-        aggregation_fallback[batch_idx] = bool(features.aggregation_fallback)
-        exposure_method_used.append(features.exposure_method_used)
-        exposure_method_fallback[batch_idx] = bool(features.exposure_method_fallback)
-        hbond_geometry_mode_used.append(features.hbond_geometry_mode_used)
-        hbond_geometry_fallback[batch_idx] = bool(features.hbond_geometry_fallback)
+    
 
     return {
         "sample_index": sample_index,
@@ -263,17 +220,7 @@ def fit_3d_feature_scalers(dataset: PermeabilityDataset) -> FeatureScalerMap:
     pair_values: list[np.ndarray] = []
     mol_values: list[np.ndarray] = []
 
-    for features in dataset.iter_raw_features():
-        if not features.conformer_success:
-            continue
-        n_atoms = features.n_atoms
-        if features.atom_3d_float is not None and n_atoms > 0:
-            atom_values.append(features.atom_3d_float[:n_atoms].reshape(-1, ATOM_3D_FLOAT_DIM))
-        if features.pair_3d_float is not None and n_atoms > 1:
-            off_diagonal = ~np.eye(n_atoms, dtype=bool)
-            pair_values.append(features.pair_3d_float[:n_atoms, :n_atoms][off_diagonal])
-        if features.mol_3d_float is not None:
-            mol_values.append(features.mol_3d_float.reshape(1, MOL_3D_FLOAT_DIM))
+    
 
     return {
         "atom_3d": _fit_feature_scaler(atom_values, ATOM_3D_FLOAT_FEATURE_NAMES),
@@ -293,12 +240,7 @@ def _fit_feature_scaler(
             std=np.ones(dim, dtype=np.float32),
             feature_names=list(feature_names),
         )
-    stacked = np.concatenate(values, axis=0).astype(np.float32)
-    mean = np.nanmean(stacked, axis=0).astype(np.float32)
-    std = np.nanstd(stacked, axis=0).astype(np.float32)
-    mean = np.nan_to_num(mean, nan=0.0, posinf=0.0, neginf=0.0)
-    std = np.nan_to_num(std, nan=1.0, posinf=1.0, neginf=1.0)
-    std[std < 1e-8] = 1.0
+    
     return FeatureScaler(mean=mean, std=std, feature_names=list(feature_names))
 
 
@@ -306,17 +248,7 @@ def scale_3d_features(
     features: MolFeatures,
     scalers: FeatureScalerMap | None,
 ) -> MolFeatures:
-    if scalers is None or not features.conformer_success:
-        return features
-    atom_3d = features.atom_3d_float
-    if atom_3d is not None:
-        atom_3d = scalers["atom_3d"].transform(atom_3d)
-    pair_3d = features.pair_3d_float
-    if pair_3d is not None:
-        pair_3d = _scale_pair_3d(pair_3d, scalers["pair_3d"])
-    mol_3d = features.mol_3d_float
-    if mol_3d is not None:
-        mol_3d = scalers["mol_3d"].transform(mol_3d)
+   
     return replace(
         features,
         atom_3d_float=atom_3d,
@@ -328,17 +260,12 @@ def scale_3d_features(
 def _scale_pair_3d(pair_3d: np.ndarray, scaler: FeatureScaler) -> np.ndarray:
     n_atoms = pair_3d.shape[0]
     scaled = np.zeros_like(pair_3d, dtype=np.float32)
-    if n_atoms <= 1:
-        return scaled
-    off_diagonal = ~np.eye(n_atoms, dtype=bool)
-    scaled[off_diagonal] = scaler.transform(pair_3d[off_diagonal])
+   
     return scaled
 
 
 def save_3d_feature_scalers(scalers: FeatureScalerMap, output_dir: Path) -> None:
-    for name, scaler in scalers.items():
-        path = output_dir / f"{name}_scaler.json"
-        path.write_text(json.dumps(scaler.to_dict(), indent=2), encoding="utf-8")
+    
 
 
 def feature_scalers_to_dict(scalers: FeatureScalerMap | None) -> dict[str, object] | None:
@@ -352,14 +279,7 @@ def summarize_conformer_quality(
     split: str,
 ) -> list[dict[str, object]]:
     grouped: dict[str, list[MolFeatures]] = {"all": []}
-    for row, features in zip(dataset.rows, dataset.iter_raw_features()):
-        molecule_class = str(row.molecule_class)
-        grouped.setdefault(molecule_class, []).append(features)
-        grouped["all"].append(features)
-
-    rows = []
-    for molecule_class, features_list in grouped.items():
-        rows.append(_summarize_feature_group(split, molecule_class, features_list))
+    
     return rows
 
 
@@ -369,22 +289,7 @@ def _summarize_feature_group(
     features_list: list[MolFeatures],
 ) -> dict[str, object]:
     n_samples = len(features_list)
-    if n_samples == 0:
-        return {
-            "split": split,
-            "molecule_class": molecule_class,
-            "n_samples": 0,
-            "conformer_success_rate": 0.0,
-            "mean_n_conformers": 0.0,
-            "median_n_conformers": 0.0,
-            "mmff_rate": 0.0,
-            "uff_fallback_rate": 0.0,
-            "aggregation_fallback_rate": 0.0,
-            "exposure_proxy_rate": 0.0,
-            "hbond_geometry_fallback_rate": 0.0,
-        }
-    success = np.asarray([feature.conformer_success for feature in features_list], dtype=np.float32)
-    n_conformers = np.asarray([feature.n_conformers for feature in features_list], dtype=np.float32)
+   
     return {
         "split": split,
         "molecule_class": molecule_class,
