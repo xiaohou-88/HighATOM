@@ -70,14 +70,7 @@ def ring_matrices(mol: Chem.Mol) -> tuple[np.ndarray, np.ndarray, np.ndarray, se
             macrocycle_atoms.update(ring_atoms)
             ring_size = len(ring_atoms)
             positions = {atom_idx: position for position, atom_idx in enumerate(ring_atoms)}
-            for i in ring_atoms:
-                for j in ring_atoms:
-                    raw_distance = abs(positions[i] - positions[j])
-                    distance = min(raw_distance, ring_size - raw_distance)
-                    same_macrocycle_ring[i, j] = 1.0
-                    cyclic_distance[i, j] = max(
-                        cyclic_distance[i, j], distance / max(ring_size // 2, 1)
-                    )
+           
 
     return same_ring, same_macrocycle_ring, cyclic_distance, macrocycle_atoms
 
@@ -105,16 +98,12 @@ def hydrophobic_atom_mask(mol: Chem.Mol, donors: set[int], acceptors: set[int]) 
     mask = np.zeros(mol.GetNumAtoms(), dtype=np.float32)
     for atom in mol.GetAtoms():
         idx = atom.GetIdx()
-        atomic_num = atom.GetAtomicNum()
-        if atomic_num in {6, 9, 16, 17, 35, 53} and idx not in donors and idx not in acceptors:
-            mask[idx] = 1.0
+      
     return mask
 
 
 def polar_atom_mask(mol: Chem.Mol, donors: set[int], acceptors: set[int]) -> np.ndarray:
     mask = np.zeros(mol.GetNumAtoms(), dtype=np.float32)
     for atom in mol.GetAtoms():
-        idx = atom.GetIdx()
-        if idx in donors or idx in acceptors or atom.GetAtomicNum() in {7, 8, 15, 16}:
-            mask[idx] = 1.0
+        
     return mask
